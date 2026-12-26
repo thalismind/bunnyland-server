@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sys
 from copy import deepcopy
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from pydantic import BaseModel
@@ -3036,6 +3038,30 @@ def test_save_is_checksummed_rotated_and_restorable(tmp_path, suffix):
     path.write_text(path.read_text() + "\ncorrupt")
     with pytest.raises(ValueError, match="checksum mismatch"):
         load_world(path, registry=PluginRegistry(bunnyland_plugins()))
+
+
+def test_windows_checkpoint_syncs_writable_files_and_skips_directories(tmp_path, monkeypatch):
+    def sync_writable_file(fd):
+        os.write(fd, b"")  # Probe write access without changing the file.
+        os.fsync(fd)
+
+    windows = Mock(wraps=os)
+    windows.name = "nt"
+    windows.open.side_effect = PermissionError("cannot open a directory")
+    windows.fsync.side_effect = sync_writable_file
+    monkeypatch.setattr(persistence, "os", windows)
+
+    path = tmp_path / "world.json"
+    actor = WorldActor()
+    save_world(actor, path, meta=WorldMeta(seed="first"))
+    windows.open.assert_not_called()
+    assert windows.fsync.call_count == 4  # snapshot, checksum, transaction and journal
+    assert read_world_meta(path).seed == "first"
+
+    windows.fsync.side_effect = OSError("sync failed")
+    with pytest.raises(OSError, match="sync failed"):
+        save_world(actor, path, meta=WorldMeta(seed="second"))
+    assert read_world_meta(path).seed == "first"
 
 
 @pytest.mark.parametrize("interrupted_replace", [1, 2, 3])

@@ -700,11 +700,14 @@ def _checksum(path: Path) -> str:
 
 
 def _fsync_file(path: Path) -> None:
-    with path.open("rb") as handle:
+    # Windows requires a writable descriptor for fsync.
+    with path.open("r+b") as handle:
         os.fsync(handle.fileno())
 
 
 def _fsync_directory(path: Path) -> None:
+    if os.name == "nt":
+        return  # Windows cannot open a directory through os.open.
     descriptor = os.open(path, os.O_RDONLY)
     try:
         os.fsync(descriptor)
